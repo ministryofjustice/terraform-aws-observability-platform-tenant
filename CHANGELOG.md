@@ -10,3 +10,7 @@
 ### Changed
 
 - `amazon_managed_grafana_role_arn` returns `null` when AMG is disabled. Disabling AMG on an existing tenant plans removal of its AMG resources; Grafana Cloud and PDC remain unchanged.
+
+### Fixed
+
+- The PDC agent task definition no longer shows a perpetual diff and replacement, by setting the empty `linuxParameters.capabilities.add` list that ECS returns.

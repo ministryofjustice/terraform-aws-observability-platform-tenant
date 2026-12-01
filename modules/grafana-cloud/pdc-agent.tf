@@ -255,6 +255,8 @@ resource "aws_ecs_task_definition" "pdc_agent" {
     readonlyRootFilesystem = false
     linuxParameters = {
       capabilities = {
+        # ECS returns an empty add list, which the AWS provider doesn't normalise, so it is set to avoid a perpetual diff
+        add  = []
         drop = ["ALL"]
       }
     }
