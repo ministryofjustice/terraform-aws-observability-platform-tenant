@@ -11,6 +11,8 @@ updates:
     commit-message:
       prefix: ":dependabot: github-actions"
       include: "scope"
+    ignore:
+      - dependency-name: "hashicorp/*"
   - package-ecosystem: "devcontainers"
     directory: "/"
     schedule:
@@ -38,6 +40,8 @@ updates:
     commit-message:
       prefix: ":dependabot: terraform"
       include: "scope"
+    ignore:
+      - dependency-name: "hashicorp/*"
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
