@@ -22,6 +22,19 @@ module "grafana_cloud" {
   tags                = var.tags
 }
 
+module "grafana_cloud_metric_streams" {
+  count  = var.grafana_cloud.enabled && var.grafana_cloud.metric_streams.enabled ? 1 : 0
+  source = "./modules/grafana-cloud-metric-streams"
+
+  ingest_url            = var.grafana_cloud.metric_streams.ingest_url
+  access_key_secret_arn = var.grafana_cloud.metric_streams.access_key_secret_arn
+  include_namespaces    = var.grafana_cloud.metric_streams.include_namespaces
+  buffering_interval    = var.grafana_cloud.metric_streams.buffering_interval
+  log_retention_days    = var.grafana_cloud.metric_streams.log_retention_days
+  backup_retention_days = var.grafana_cloud.metric_streams.backup_retention_days
+  tags                  = var.tags
+}
+
 moved {
   from = module.amazon_managed_grafana
   to   = module.amazon_managed_grafana[0]
