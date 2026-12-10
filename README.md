@@ -181,6 +181,41 @@ module "observability_platform_tenant" {
 
 `observability_platform_account_id` remains required: PDC uses it to locate the token secret and trust the token rotator. Enable `pdc_enabled` for the account in Observability Platform and follow the [PDC networking requirements](#querying-data-sources-inside-a-vpc). The `grafana-cloud` role and shared `additional_policies` are still created; the AMG role ARN output is `null`.
 
+### Streaming CloudWatch metrics to Grafana Cloud
+
+As an opt-in proof of concept, selected CloudWatch namespaces can be pushed to Grafana Cloud with a CloudWatch metric stream and Amazon Data Firehose. This runs alongside, and does not change, the `grafana-cloud` role and CloudWatch data source reads.
+
+```hcl
+module "observability_platform_tenant" {
+  source  = "ministryofjustice/observability-platform-tenant/aws"
+  version = "X.X.X"
+
+  observability_platform_account_id = "111111111111" # replace with the Observability Platform account ID
+
+  grafana_cloud = {
+    stack = "development"
+    metric_streams = {
+      enabled               = true
+      ingest_url            = "https://aws-metric-streams-<MIMIR_CELL_ID>.<DOMAIN>/aws-metrics/api/v1/push" # see below
+      access_key_secret_arn = "arn:aws:secretsmanager:eu-west-2:111111111111:secret:grafana-cloud/metric-streams-AbCdEf"
+      include_namespaces    = ["AWS/Lambda", "AWS/ECS"] # the default
+    }
+  }
+}
+```
+
+It creates, in the tenant account and region: a metric stream (OpenTelemetry 1.0) with an include filter per namespace, a Firehose delivery stream with an HTTP endpoint destination (GZIP, one minute buffer), an SSE-S3 encrypted, private S3 bucket for batches that failed to deliver (expiring after `backup_retention_days`), a CloudWatch log group for Firehose delivery errors, and the IAM roles for the metric stream and for Firehose. Metric streams and Firehose are regional, so deploy the module in each region to monitor.
+
+Per [Grafana's AWS metric streams documentation](https://grafana.com/docs/grafana-cloud/observe-and-act/monitor-infrastructure/monitor-cloud-provider/aws/cloudwatch-metrics/metric-streams/):
+
+- `ingest_url` is derived from the stack's Prometheus remote write endpoint (Grafana Cloud portal > stack > Prometheus > Details). From a host like `prometheus-prod-70-prod-eu-west-7.aws-eu-central-1-1.grafana.net`, take the `prod-<number>` Mimir cell ID and everything after the first `.` as the domain, giving `https://aws-metric-streams-prod-70.aws-eu-central-1-1.grafana.net/aws-metrics/api/v1/push`. Check the stack's own values, because they are not the same for every stack.
+- The Firehose access key is `<Prometheus instance ID>:<access policy token>`, where the token is an access policy token with the `metrics:write` scope. Store exactly that string as the secret value in Secrets Manager, and pass its ARN as `access_key_secret_arn`. The token is never in code or variables.
+
+> [!WARNING]
+> The AWS provider has no write-only option for a Firehose HTTP endpoint access key, so the access key is stored in the Terraform state. Keep the state encrypted with restricted access, and give the token only `metrics:write`. To rotate the token, update the secret then apply again.
+
+Metrics from the namespaces then arrive in the stack's Prometheus data source. Resource tags are not added to them; Grafana's optional AWS resource metadata scrape job does that and is not managed here.
+
 ## Inputs
 
 | Name | Description | Default |
@@ -211,6 +246,13 @@ module "observability_platform_tenant" {
 | `pdc_agent.alarm_actions` | ARNs to notify when fewer agent tasks are running than desired | `[]` |
 | `pdc_agent.egress_cidr_blocks` | CIDR blocks the agent may reach on ports 22 and 443, for Grafana Cloud and AWS APIs | `["0.0.0.0/0"]` |
 | `pdc_agent.privatelink` | Connect to Grafana Cloud through the PDC PrivateLink endpoints in the agent's VPC, or over the internet if `false` | `true` |
+| `metric_streams.enabled` | Stream CloudWatch metrics to Grafana Cloud with a metric stream and Firehose | `false` |
+| `metric_streams.ingest_url` | The stack's AWS Metric Streams ingest URL. Required when enabled | `null` |
+| `metric_streams.access_key_secret_arn` | ARN of the Secrets Manager secret holding `<Prometheus instance ID>:<metrics:write token>`. Required when enabled | `null` |
+| `metric_streams.include_namespaces` | CloudWatch namespaces to stream, at least one | `["AWS/Lambda", "AWS/ECS"]` |
+| `metric_streams.buffering_interval` | Seconds Firehose buffers metrics before delivery, 60 to 900 | `60` |
+| `metric_streams.log_retention_days` | Days to keep Firehose's delivery error logs | `365` |
+| `metric_streams.backup_retention_days` | Days to keep failed batches in the S3 backup bucket | `14` |
 
 ## Outputs
 
@@ -221,6 +263,9 @@ module "observability_platform_tenant" {
 | `grafana_cloud_pdc_agent_execution_role_arn` | ARN of the PDC agent execution role, or null if the agent is not enabled |
 | `grafana_cloud_pdc_agent_restarter_role_arn` | ARN of the PDC agent restarter role, or null if the agent is not enabled |
 | `grafana_cloud_pdc_agent_security_group_id` | ID of the PDC agent security group, or null if the agent is not enabled |
+| `grafana_cloud_metric_stream_arn` | ARN of the CloudWatch metric stream, or null if metric streams are not enabled |
+| `grafana_cloud_metric_stream_firehose_arn` | ARN of the Firehose delivery stream, or null if metric streams are not enabled |
+| `grafana_cloud_metric_stream_backup_bucket_name` | Name of the S3 bucket for failed batches, or null if metric streams are not enabled |
 
 ## Upgrading from 3.1.0
 
@@ -254,7 +299,7 @@ make test
 This needs Docker for LocalStack, and `tflocal` from `requirements-dev.txt`. The Grafana Cloud tests use a mocked provider, so they also run without Docker:
 
 ```bash
-terraform test -filter=tests/grafana_cloud.tftest.hcl -filter=tests/grafana_cloud_pdc_agent.tftest.hcl
+terraform test -filter=tests/grafana_cloud.tftest.hcl -filter=tests/grafana_cloud_pdc_agent.tftest.hcl -filter=tests/grafana_cloud_metric_streams.tftest.hcl
 ```
 
 The AMG toggle tests use plan-only runs with mocked providers (Terraform 1.9 or later), requiring neither Docker nor AWS credentials:
