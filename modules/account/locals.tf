@@ -21,4 +21,7 @@ locals {
 
   # Observability Platform's region, where it keeps each account's PDC agent token
   observability_platform_region = "eu-west-2"
+
+  # Only the PDC agent needs this account, which pdc-agent.tf checks, so an empty ID can't break the other resources
+  observability_platform_account_id = var.observability_platform_account_id == null ? "" : var.observability_platform_account_id
 }
