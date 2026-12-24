@@ -11,16 +11,21 @@ locals {
   enabled = local.metrics || local.logs || local.events || local.traces
 
   # Observability Platform's Grafana Cloud stacks, managed in modernisation-platform-environments
-  # (observability-platform/grafana-cloud-stack.tf), with the PrivateLink endpoints that its collectors push to.
-  # The OTLP gateway authenticates with the stack's ID.
+  # (observability-platform/grafana-cloud-stack.tf). Both are in the Grafana Cloud cell prod-gb-south-1 and use the same
+  # metrics, logs and OTLP gateway services, so they share the PrivateLink endpoints that collectors push to. Modernisation
+  # Platform reviewed those from the Grafana portal for both stacks and shares them through its centralised endpoints hub
+  # (modernisation-platform: core-network-services/vpc-endpoints-grafana-ingest.tf, grafana_ingest_cells), where its tests
+  # assert it. A stack in another cell would need its own. Only the stack's ID differs: the OTLP gateway authenticates with
+  # it. The Mimir and Loki user IDs come from the ingest secret's tags, which Observability Platform sets from each stack.
+  ingest_endpoints = {
+    metrics_url = "https://mimir-prod-55-cortex-gw.eu-west-2.vpce.grafana.net/api/prom/push"
+    logs_url    = "https://loki-prod-035-cortex-gw.eu-west-2.vpce.grafana.net/loki/api/v1/push"
+    # OTLP/HTTP only
+    otlp_url = "https://prod-gb-south-1-otlp-gateway.eu-west-2.vpce.grafana.net/otlp"
+  }
   stacks = {
-    production = {
-      id          = "1907875"
-      metrics_url = "https://mimir-prod-55-cortex-gw.eu-west-2.vpce.grafana.net/api/prom/push"
-      logs_url    = "https://loki-prod-035-cortex-gw.eu-west-2.vpce.grafana.net/loki/api/v1/push"
-      # OTLP/HTTP only
-      otlp_url = "https://prod-gb-south-1-otlp-gateway.eu-west-2.vpce.grafana.net/otlp"
-    }
+    development = merge(local.ingest_endpoints, { id = "1907843" })
+    production  = merge(local.ingest_endpoints, { id = "1907875" })
   }
   stack = local.stacks[var.stack]
 

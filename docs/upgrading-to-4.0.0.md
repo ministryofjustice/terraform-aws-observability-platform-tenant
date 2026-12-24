@@ -129,6 +129,46 @@ If the plan replaces, or destroys, Grafana Cloud or PDC agent resources, such as
 
 ## Cloud Platform clusters
 
-Cloud Platform (CP3) clusters can now run Grafana Alloy with [`modules/alloy`](../modules/alloy/README.md), once per cluster, alongside the root module in the cluster's account.
+Cloud Platform (CP3) clusters can now run Grafana Alloy with [`modules/alloy`](../modules/alloy/README.md), once per cluster, alongside the root module in the cluster's account. Each call chooses the Observability Platform stack it sends to with `stack`, which is `production` by default.
 If the OCTO non-live pilot in modernisation-platform-environments is running, turn it off, so that it destroys its namespace, role and Helm releases, before you call the module: both create the same names, and there are no `moved` blocks.
-Observability Platform must also create the cluster's ingest secret and access rules. See [Rolling it out](../modules/alloy/README.md#rolling-it-out).
+Observability Platform must also create the cluster's ingest secret and access rules, in the environment that manages the stack. See [Rolling it out](../modules/alloy/README.md#rolling-it-out).
+
+**`stack` and `observability_platform_account_id` go together.** Alloy reads its write token from the secret `grafana-cloud/ingest/<cluster_name>` in the account of the Observability Platform environment that manages the stack. A call for the development stack must use Observability Platform's **development** account, not its production one, and a call for the production stack its production account:
+
+```hcl
+# Production stack
+module "alloy" {
+  source  = "ministryofjustice/observability-platform-tenant/aws//modules/alloy"
+  version = "4.0.0"
+
+  cluster_name                      = "container-platform-octo-nonlive"
+  stack                             = "production"
+  workload_environment              = "test"
+  observability_platform_account_id = local.environment_management.account_ids["observability-platform-production"]
+  access_verification               = "https://github.com/ministryofjustice/observability-platform/issues/367#issuecomment-1234567890"
+
+  wait_for = helm_release.kube_state_metrics.id
+
+  tags = local.tags
+}
+```
+
+```hcl
+# Development stack, with Observability Platform's development account
+module "alloy" {
+  source  = "ministryofjustice/observability-platform-tenant/aws//modules/alloy"
+  version = "4.0.0"
+
+  cluster_name                      = "my-development-cluster"
+  stack                             = "development"
+  workload_environment              = "test"
+  observability_platform_account_id = local.environment_management.account_ids["observability-platform-development"]
+  access_verification               = "https://github.com/ministryofjustice/observability-platform/issues/1234#issuecomment-1234567890"
+
+  wait_for = helm_release.kube_state_metrics.id
+
+  tags = local.tags
+}
+```
+
+The stack doesn't set how often metrics are scraped: `workload_environment` does, every 30 seconds for `production` and every 60 seconds for `test`.

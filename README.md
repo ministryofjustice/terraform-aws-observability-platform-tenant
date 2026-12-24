@@ -233,7 +233,18 @@ Its execution role is named `grafana-pdc-agent-execution`, which the token secre
 
 ### Cloud Platform clusters
 
-A Cloud Platform (CP3) EKS cluster also sends its metrics, logs, Kubernetes events and traces to Observability Platform's Grafana Cloud stack with Grafana Alloy. Call the account module above once per AWS account, and the Alloy module once per cluster:
+A Cloud Platform (CP3) EKS cluster also sends its metrics, logs, Kubernetes events and traces to one of Observability Platform's Grafana Cloud stacks with Grafana Alloy. Call the account module above once per AWS account, and the Alloy module once per cluster. Each call chooses its stack with `stack`, which is `production` by default.
+
+**`stack` and `observability_platform_account_id` go together.** Alloy reads its write token from the secret `grafana-cloud/ingest/<cluster_name>`, which Observability Platform creates in the account of the environment that manages the stack. So a call for the development stack must use Observability Platform's **development** account, not its production one, and the other way round:
+
+| `stack` | `observability_platform_account_id` | Stack ID |
+| --- | --- | --- |
+| `"production"` | The account of Observability Platform's production environment | `1907875` |
+| `"development"` | The account of Observability Platform's development environment | `1907843` |
+
+On Modernisation Platform, these are `local.environment_management.account_ids["observability-platform-production"]` and `local.environment_management.account_ids["observability-platform-development"]`. To keep a call's stack and account in step, derive both from one value, for example `account_ids["observability-platform-${local.stack}"]`, as the Cloud Platform network workspaces do for the PDC agent.
+
+For the production stack:
 
 ```hcl
 module "alloy" {
@@ -241,9 +252,29 @@ module "alloy" {
   version = "4.0.0"
 
   cluster_name                      = "container-platform-octo-nonlive"
+  stack                             = "production"
   workload_environment              = "test" # scrapes metrics every 60 seconds, or every 30 seconds for "production"
   observability_platform_account_id = local.environment_management.account_ids["observability-platform-production"]
   access_verification               = "https://github.com/ministryofjustice/observability-platform/issues/367#issuecomment-1234567890"
+
+  wait_for = helm_release.kube_state_metrics.id
+
+  tags = local.tags
+}
+```
+
+For the development stack, with the development account:
+
+```hcl
+module "alloy" {
+  source  = "ministryofjustice/observability-platform-tenant/aws//modules/alloy"
+  version = "4.0.0"
+
+  cluster_name                      = "my-development-cluster"
+  stack                             = "development"
+  workload_environment              = "test" # set by what the cluster runs, not by the stack
+  observability_platform_account_id = local.environment_management.account_ids["observability-platform-development"]
+  access_verification               = "https://github.com/ministryofjustice/observability-platform/issues/1234#issuecomment-1234567890"
 
   wait_for = helm_release.kube_state_metrics.id
 

@@ -166,7 +166,8 @@ run "all_signals" {
   assert {
     condition = (
       strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "\"https://prod-gb-south-1-otlp-gateway.eu-west-2.vpce.grafana.net/otlp\"") &&
-      strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "username      = \"1907875\"")
+      strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "username      = \"1907875\"") &&
+      !strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "1907843")
     )
     error_message = "Traces should be written to the OTLP gateway as the production stack"
   }
@@ -371,6 +372,126 @@ run "production_workloads_rendered" {
   assert {
     condition     = output.scrape_intervals["alloy-node"] == tolist(["30s"]) && output.scrape_intervals["alloy-cluster"] == tolist(["30s"])
     error_message = "The collectors should scrape every 30 seconds in a production cluster"
+  }
+}
+
+# Both stacks share the same PrivateLink endpoints, so only the OTLP gateway's user, the stack's ID, differs. The
+# development stack's Observability Platform environment holds the cluster's secret, so it is another account.
+run "development_stack" {
+  command = plan
+
+  module {
+    source = "./modules/alloy"
+  }
+
+  variables {
+    stack                             = "development"
+    observability_platform_account_id = "345678901234"
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["alloy-node", "alloy-cluster"] :
+      strcontains(yamldecode(helm_release.alloy[name].values[0]).alloy.configMap.content, "\"https://mimir-prod-55-cortex-gw.eu-west-2.vpce.grafana.net/api/prom/push\"")
+    ]) && strcontains(yamldecode(helm_release.alloy["alloy-events"].values[0]).alloy.configMap.content, "\"https://loki-prod-035-cortex-gw.eu-west-2.vpce.grafana.net/loki/api/v1/push\"")
+    error_message = "Metrics and logs should be written to the same endpoints as the production stack's"
+  }
+
+  assert {
+    condition = (
+      strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "\"https://prod-gb-south-1-otlp-gateway.eu-west-2.vpce.grafana.net/otlp\"") &&
+      strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "username      = \"1907843\"") &&
+      !strcontains(yamldecode(helm_release.alloy["alloy-receiver"].values[0]).alloy.configMap.content, "1907875")
+    )
+    error_message = "Traces should be written to the OTLP gateway as the development stack"
+  }
+
+  # Which stack a cluster sends to never changes what its collectors do
+  assert {
+    condition = alltrue([
+      for name, release in helm_release.alloy :
+      replace(yamldecode(release.values[0]).alloy.configMap.content, "1907843", "1907875") == yamldecode(run.all_signals.helm_releases[name].values[0]).alloy.configMap.content
+    ])
+    error_message = "The collectors' configuration should only differ between the stacks in the OTLP gateway's user"
+  }
+
+  # The names Observability Platform trusts, and the secret it creates, are the same for either stack
+  assert {
+    condition     = aws_iam_role.alloy[0].name == "container-platform-octo-nonlive-grafana-alloy" && output.role_name == "container-platform-octo-nonlive-grafana-alloy"
+    error_message = "The role should be named <cluster>-grafana-alloy for either stack"
+  }
+
+  assert {
+    condition = jsonencode(jsondecode(aws_iam_role.alloy[0].assume_role_policy)) == jsonencode({
+      Version = "2012-10-17"
+      Statement = [{
+        Effect    = "Allow"
+        Principal = { Service = "pods.eks.amazonaws.com" }
+        Action    = ["sts:AssumeRole", "sts:TagSession"]
+        Condition = {
+          StringEquals = {
+            "aws:RequestTag/eks-cluster-name"           = "container-platform-octo-nonlive"
+            "aws:RequestTag/kubernetes-namespace"       = "grafana-alloy"
+            "aws:RequestTag/kubernetes-service-account" = ["alloy-cluster", "alloy-events", "alloy-node", "alloy-receiver"]
+          }
+        }
+      }]
+    })
+    error_message = "Only the collectors' service accounts, in this cluster's Alloy namespace, should be able to assume the role through Pod Identity, for either stack"
+  }
+
+  assert {
+    condition = (
+      strcontains(aws_iam_role_policy.alloy[0].policy, "arn:aws:secretsmanager:eu-west-2:345678901234:secret:grafana-cloud/ingest/container-platform-octo-nonlive-??????") &&
+      strcontains(aws_iam_role_policy.alloy[0].policy, "arn:aws:kms:eu-west-2:345678901234:key/*") &&
+      !strcontains(aws_iam_role_policy.alloy[0].policy, "123456789012")
+    )
+    error_message = "The role should read grafana-cloud/ingest/<cluster> in the given Observability Platform account, for either stack"
+  }
+
+  assert {
+    condition = alltrue([
+      for name, release in helm_release.alloy :
+      [for env in yamldecode(release.values[0]).controller.initContainers[0].env : env.value if env.name == "SECRET_ID"] == ["arn:aws:secretsmanager:eu-west-2:345678901234:secret:grafana-cloud/ingest/container-platform-octo-nonlive"]
+    ])
+    error_message = "Every collector should read the cluster's secret in the given Observability Platform account"
+  }
+
+  # Test workloads, because the scrape interval follows the workloads and not the stack
+  assert {
+    condition = output.scrape_interval == "60s" && alltrue([
+      for name in ["alloy-node", "alloy-cluster"] :
+      length(regexall("scrape_interval = \"([0-9a-z]+)\"", yamldecode(helm_release.alloy[name].values[0]).alloy.configMap.content)) > 0 &&
+      alltrue([for match in regexall("scrape_interval = \"([0-9a-z]+)\"", yamldecode(helm_release.alloy[name].values[0]).alloy.configMap.content) : match[0] == "60s"])
+    ])
+    error_message = "A test cluster should scrape every 60 seconds, whichever stack it sends to"
+  }
+}
+
+run "development_stack_production_workloads" {
+  command = plan
+
+  module {
+    source = "./modules/alloy"
+  }
+
+  variables {
+    stack                = "development"
+    workload_environment = "production"
+  }
+
+  assert {
+    condition     = output.scrape_interval == "30s"
+    error_message = "A production cluster should scrape every 30 seconds, whichever stack it sends to"
+  }
+
+  assert {
+    condition = alltrue([
+      for name in ["alloy-node", "alloy-cluster"] :
+      length(regexall("scrape_interval = \"([0-9a-z]+)\"", yamldecode(helm_release.alloy[name].values[0]).alloy.configMap.content)) > 0 &&
+      alltrue([for match in regexall("scrape_interval = \"([0-9a-z]+)\"", yamldecode(helm_release.alloy[name].values[0]).alloy.configMap.content) : match[0] == "30s"])
+    ])
+    error_message = "Every scrape job in a production cluster should use the 30 second interval, on the development stack too"
   }
 }
 
@@ -721,7 +842,7 @@ run "invalid_workload_environment" {
   expect_failures = [var.workload_environment]
 }
 
-run "development_stack_not_supported" {
+run "invalid_stack" {
   command = plan
 
   module {
@@ -729,7 +850,7 @@ run "development_stack_not_supported" {
   }
 
   variables {
-    stack = "development"
+    stack = "staging"
   }
 
   expect_failures = [var.stack]

@@ -32,6 +32,40 @@ module "alloy" {
 }
 ```
 
+## Choosing the stack
+
+Each call chooses the Observability Platform Grafana Cloud stack it sends to with `stack`, which is `production` by default. The example above sends to the production stack.
+
+**`stack` and `observability_platform_account_id` go together.** Alloy reads its write token from the secret `grafana-cloud/ingest/<cluster_name>`, which Observability Platform creates in the account of the environment that manages the stack. So a call for the development stack must use Observability Platform's **development** account, not its production one, and the other way round:
+
+| `stack` | `observability_platform_account_id` | Stack ID |
+| --- | --- | --- |
+| `"production"` | The account of Observability Platform's production environment | `1907875` |
+| `"development"` | The account of Observability Platform's development environment | `1907843` |
+
+On Modernisation Platform, these are `local.environment_management.account_ids["observability-platform-production"]` and `local.environment_management.account_ids["observability-platform-development"]`. To keep a call's stack and account in step, derive both from one value, for example `account_ids["observability-platform-${local.stack}"]`, as the Cloud Platform network workspaces do for the PDC agent.
+
+To send to the development stack, with Observability Platform's development account:
+
+```hcl
+module "alloy" {
+  source  = "ministryofjustice/observability-platform-tenant/aws//modules/alloy"
+  version = "4.0.0"
+
+  cluster_name                      = "my-development-cluster"
+  stack                             = "development"
+  workload_environment              = "test" # set by what the cluster runs, not by the stack
+  observability_platform_account_id = local.environment_management.account_ids["observability-platform-development"]
+  access_verification               = "https://github.com/ministryofjustice/observability-platform/issues/1234#issuecomment-1234567890"
+
+  wait_for = helm_release.kube_state_metrics.id
+
+  tags = local.tags
+}
+```
+
+Both stacks use the same PrivateLink endpoints, and the role and secret names don't depend on the stack, so the only differences are the stack ID that the OTLP gateway authenticates with and which account holds the secret.
+
 ## Requirements
 
 | Name | Version |
@@ -49,17 +83,17 @@ The module doesn't configure providers. Configure `aws` for the cluster's accoun
 - **The cluster**: an EKS cluster with Pod Identity and the `ClusterNetworkPolicy` API (`networking.k8s.aws/v1alpha1`), such as one running EKS Auto Mode.
 - **Exporters**: kube-state-metrics and node-exporter in the `monitoring` namespace, which Alloy scrapes. Pass the kube-state-metrics release's ID as `wait_for` so Alloy is installed after it.
 - **Namespace labels**: tenants' namespaces carry `container-platform/{bu,product,environment,is-production,owner}`, which become the `business_unit`, `product`, `environment`, `is_production` and `owner` labels on their telemetry.
-- **Network path**: pods on the nodes can reach Grafana Cloud's PrivateLink endpoints for Mimir, Loki and the OTLP gateway in the production stack. Check this from a pod before you apply, because the Route 53 Profile association and node route tables don't prove pod connectivity.
+- **Network path**: pods on the nodes can reach Grafana Cloud's PrivateLink endpoints for Mimir, Loki and the OTLP gateway. The development and production stacks are in the same Grafana Cloud cell, so they use the same endpoints. Check this from a pod before you apply, because the Route 53 Profile association and node route tables don't prove pod connectivity.
 - **Observability Platform**: the per-cluster ingest credentials and access rules, below.
 - **Data protection**: this sends the cluster's logs. Get approval, such as a DPIA, before the cluster holds live data, whichever Grafana Cloud stack it sends to.
 
 ### What Observability Platform provides for each cluster
 
-Alloy needs a secret named `grafana-cloud/ingest/<cluster_name>` in Observability Platform's account (`eu-west-2`). Observability Platform creates it, and issues the write token it holds, so this module only reads it:
+Alloy needs a secret named `grafana-cloud/ingest/<cluster_name>` in the account (`eu-west-2`) of the Observability Platform environment that manages the stack: the development environment for `stack = "development"`, and the production environment for `"production"`. Observability Platform creates it, and issues the write token it holds, so this module only reads it:
 
 - The secret's value is the write token, with the scopes `metrics:write`, `logs:write` and `traces:write` as required by the signals you enable.
-- Its `prometheus_user_id` and `logs_user_id` tags are the Grafana Cloud Mimir and Loki user IDs. Traces use the stack's ID, which comes from `stack`.
-- The secret's policy and its KMS key's policy trust one role, `<cluster_name>-grafana-alloy`, by name through `aws:PrincipalArn`, so the role this module creates must keep that name.
+- Its `prometheus_user_id` and `logs_user_id` tags are the stack's Grafana Cloud Mimir and Loki user IDs. Traces use the stack's ID, which comes from `stack`: `1907843` for development and `1907875` for production.
+- The secret's policy and its KMS key's policy trust one role, `<cluster_name>-grafana-alloy`, by name through `aws:PrincipalArn`, so the role this module creates must keep that name. The name is the same for both stacks.
 
 Alloy reads the token and the two user IDs once, when a pod starts, into memory. It does not print them.
 
@@ -101,15 +135,15 @@ Each signal runs its own collectors, with only the access it needs, so turn on o
 
 ### Scrape interval
 
-Metrics are scraped every 30 seconds when `workload_environment` is `production` and every 60 seconds when it is `test`. It is set by what the cluster runs, not by its Grafana Cloud stack: most non-live clusters still send to the production stack.
+Metrics are scraped every 30 seconds when `workload_environment` is `production` and every 60 seconds when it is `test`. It is set by what the cluster runs, not by its Grafana Cloud stack, so the same interval applies to either `stack`: most non-live clusters still send to the production stack.
 
 ## Inputs
 
 | Name | Description | Default |
 | --- | --- | --- |
 | `cluster_name` | Name of the EKS cluster, up to 50 letters, numbers, hyphens and underscores. Labels the cluster's telemetry, and names the role `<cluster_name>-grafana-alloy` and the secret `grafana-cloud/ingest/<cluster_name>` | Required |
-| `stack` | Observability Platform's Grafana Cloud stack to send telemetry to. Only `production` is supported | `"production"` |
-| `observability_platform_account_id` | Account ID of the Observability Platform environment, which holds the ingest secret | Required |
+| `stack` | Observability Platform's Grafana Cloud stack to send telemetry to: `development` or `production`. Both use the same PrivateLink endpoints, and it sets the stack ID that the OTLP gateway authenticates with | `"production"` |
+| `observability_platform_account_id` | Account ID of the Observability Platform environment that manages the stack, which holds the ingest secret: its development environment for `development`, and its production environment for `production` | Required |
 | `workload_environment` | `production` or `test`, which sets the scrape interval | Required |
 | `access_verification` | URL of the issue or pull request recording that access to the cluster's data was verified | Required |
 | `signals` | The signals to collect: `metrics`, `logs`, `events` and `traces` | All `true` |
@@ -264,6 +298,7 @@ With the same inputs it renders the same collectors' configuration and Helm valu
 
 ## Limitations
 
-- Only Observability Platform's production stack is supported, because the development stack's Mimir and Loki PrivateLink endpoints aren't recorded in this module. Clusters that run test workloads send to the production stack too.
+- Both of Observability Platform's stacks are in the Grafana Cloud cell `prod-gb-south-1`, and share the Mimir, Loki and OTLP gateway PrivateLink endpoints that this module records. They are the services that Modernisation Platform's centralised endpoints hub serves for both stacks (`grafana_ingest_cells` in `core-network-services/vpc-endpoints-grafana-ingest.tf`).
+  A stack in another cell would need its own, so keep the two in step.
 - The role trusts only the named cluster's collectors, so call the module once per cluster.
 - The `monitoring`, `grafana-alloy` and `app-baseline` names, and the `container-platform/*` namespace labels, are Cloud Platform's, and aren't inputs.

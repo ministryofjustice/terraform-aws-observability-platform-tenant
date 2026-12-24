@@ -10,17 +10,17 @@ variable "cluster_name" {
 
 variable "stack" {
   type        = string
-  description = "Observability Platform Grafana Cloud stack to send telemetry to. It sets the endpoints and the OTLP gateway's user ID. Only 'production' is supported: the development stack's Mimir and Loki endpoints are not recorded in this module"
+  description = "Observability Platform Grafana Cloud stack to send telemetry to: 'development' or 'production'. It sets the stack ID that the OTLP gateway authenticates with. Both stacks use the same Mimir, Loki and OTLP gateway PrivateLink endpoints. observability_platform_account_id must be the account of the Observability Platform environment that manages the stack"
   default     = "production"
   validation {
-    condition     = var.stack == "production"
-    error_message = "stack must be 'production'. The development stack's Mimir and Loki PrivateLink endpoints are not recorded in this module yet"
+    condition     = contains(["development", "production"], var.stack)
+    error_message = "stack must be 'development' or 'production'"
   }
 }
 
 variable "observability_platform_account_id" {
   type        = string
-  description = "Account ID of the Observability Platform environment, which holds the secret with the write token. If you are running on Modernisation Platform you can use 'local.environment_management.account_ids[\"observability-platform-production\"]'"
+  description = "Account ID of the Observability Platform environment that manages the stack, which holds the secret with the write token: the development environment for the 'development' stack and the production environment for 'production'. If you are running on Modernisation Platform you can use 'local.environment_management.account_ids[\"observability-platform-development\"]' or 'local.environment_management.account_ids[\"observability-platform-production\"]'"
   validation {
     condition     = can(regex("^[0-9]{12}$", var.observability_platform_account_id))
     error_message = "Account ID must be a 12-digit number (https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-identifiers.html)"
