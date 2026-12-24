@@ -38,7 +38,13 @@ mock_provider "aws" {
 }
 
 variables {
-  stack                             = "development"
+  stack = "development"
+  data_sources = {
+    cloudwatch = true
+    xray       = true
+    prometheus = true
+    athena     = false
+  }
   observability_platform_account_id = "222222222222"
   pdc_agent = {
     enabled            = true
@@ -61,7 +67,7 @@ run "pdc_agent_development_stack" {
   command = apply
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   assert {
@@ -81,6 +87,15 @@ run "pdc_agent_development_stack" {
   assert {
     condition     = aws_ecs_service.pdc_agent[0].network_configuration[0].subnets == toset(["subnet-0aaaaaaaaaaaaaaaa", "subnet-0bbbbbbbbbbbbbbbb", "subnet-0cccccccccccccccc"])
     error_message = "The PDC agent should run in the Modernisation Platform general private subnets by default"
+  }
+
+  assert {
+    condition = (
+      aws_iam_role.pdc_agent_execution[0].name == "grafana-pdc-agent-execution" &&
+      aws_ecs_cluster.pdc_agent[0].name == "grafana-pdc-agent" &&
+      aws_ecs_service.pdc_agent[0].name == "grafana-pdc-agent"
+    )
+    error_message = "Observability Platform's PDC token secret and key policies trust the execution role by name, and its token rotator restarts the service by name"
   }
 
   assert {
@@ -146,7 +161,7 @@ run "pdc_agent_token_secret_override" {
   command = apply
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   variables {
@@ -170,7 +185,7 @@ run "pdc_agent_over_the_internet" {
   command = apply
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   variables {
@@ -189,7 +204,7 @@ run "pdc_agent_subnets_and_targets" {
   command = apply
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   variables {
@@ -217,7 +232,7 @@ run "pdc_agent_without_general_private_subnets" {
   command = plan
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   override_data {
@@ -234,7 +249,7 @@ run "pdc_agent_general_private_subnets_in_several_vpcs" {
   command = plan
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   override_data {
@@ -247,16 +262,49 @@ run "pdc_agent_general_private_subnets_in_several_vpcs" {
   expect_failures = [data.aws_subnets.pdc_agent_vpc]
 }
 
+# The restarter role trusts the Observability Platform account's token rotator, and the default token secret lives there
+run "pdc_agent_needs_observability_platform_account_id" {
+  command = plan
+
+  module {
+    source = "./modules/account"
+  }
+
+  variables {
+    observability_platform_account_id = null
+  }
+
+  expect_failures = [aws_iam_role.pdc_agent_restarter]
+}
+
+run "pdc_agent_needs_valid_observability_platform_account_id_even_with_token_secret_arn" {
+  command = plan
+
+  module {
+    source = "./modules/account"
+  }
+
+  variables {
+    observability_platform_account_id = "1234567890"
+    pdc_agent = merge(var.pdc_agent, {
+      token_secret_arn = "arn:aws:secretsmanager:eu-west-1:333333333333:secret:example-AbCdEf"
+    })
+  }
+
+  expect_failures = [aws_iam_role.pdc_agent_restarter]
+}
+
 run "production_stack_without_pdc_agent" {
   command = plan
 
   module {
-    source = "./modules/grafana-cloud"
+    source = "./modules/account"
   }
 
   variables {
-    stack     = "production"
-    pdc_agent = merge(var.pdc_agent, { enabled = false, token_secret_arn = null })
+    stack                             = "production"
+    observability_platform_account_id = null
+    pdc_agent                         = merge(var.pdc_agent, { enabled = false, token_secret_arn = null })
   }
 
   assert {
