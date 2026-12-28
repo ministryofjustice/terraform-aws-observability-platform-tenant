@@ -117,10 +117,24 @@ run "all_signals" {
 
   assert {
     condition = alltrue([
-      for name, release in helm_release.alloy :
-      [for env in yamldecode(release.values[0]).controller.initContainers[0].env : env.value if env.name == "SECRET_ID"] == ["arn:aws:secretsmanager:eu-west-2:123456789012:secret:grafana-cloud/ingest/container-platform-octo-nonlive"]
+      for name, release in helm_release.alloy : alltrue([
+        for container in concat(yamldecode(release.values[0]).controller.initContainers, yamldecode(release.values[0]).controller.extraContainers) :
+        [for env in container.env : env.value if env.name == "SECRET_ID"] == ["arn:aws:secretsmanager:eu-west-2:123456789012:secret:grafana-cloud/ingest/container-platform-octo-nonlive"]
+      ])
     ])
-    error_message = "Every collector should read the cluster's secret in the Observability Platform account"
+    error_message = "Every collector should load, and keep refreshing, the cluster's secret in the Observability Platform account"
+  }
+
+  # Observability Platform renews the token in the secret, so a collector reads it again without restarting. See tests/refresh-credential.test.sh for what the script does.
+  assert {
+    condition = alltrue([
+      for name, release in helm_release.alloy : (
+        [for container in yamldecode(release.values[0]).controller.extraContainers : container.name] == ["refresh-credential"] &&
+        yamldecode(release.values[0]).controller.extraContainers[0].args == [file("./modules/alloy/templates/refresh-credential.sh")] &&
+        [for env in yamldecode(release.values[0]).controller.extraContainers[0].env : env.value if env.name == "REFRESH_SECONDS"] == ["300"]
+      )
+    ])
+    error_message = "Every collector should run the refresher script beside Alloy, reading the secret every 300 seconds"
   }
 
   # Metrics, the release information and the application scrape policy go together
@@ -322,6 +336,78 @@ run "all_signals_rendered" {
     )
     error_message = "cAdvisor should keep pods' network interfaces, and not the host's virtual ones"
   }
+
+  # Every pod loads the credential once in an init container, then runs Alloy beside the container that keeps it current
+  assert {
+    condition = alltrue([
+      for name, pod in output.pods :
+      [for container in pod.initContainers : container.name] == ["load-credential"] &&
+      [for container in pod.containers : container.name] == ["alloy", "refresh-credential"]
+    ]) && toset(keys(output.pods)) == toset(["alloy-cluster", "alloy-events", "alloy-node", "alloy-receiver"])
+    error_message = "Every collector's pod should load the credential in an init container, then run Alloy beside the refresher"
+  }
+
+  # Alloy can only read the credential. Only the refresher can write it, and it never leaves memory.
+  assert {
+    condition = alltrue([
+      for name, pod in output.pods : alltrue([
+        for container in pod.containers :
+        jsonencode([for mount in container.volumeMounts : mount if mount.name == "credentials"]) == (
+          container.name == "alloy" ? jsonencode([{ name = "credentials", mountPath = "/run/grafana", readOnly = true }]) : jsonencode([{ name = "credentials", mountPath = "/tmp" }])
+        )
+      ]) &&
+      jsonencode([for volume in pod.volumes : volume if volume.name == "credentials"]) == jsonencode([{ name = "credentials", emptyDir = { medium = "Memory", sizeLimit = "1Mi" } }])
+    ])
+    error_message = "Alloy should mount the credential read-only, and only the refresher should mount it read-write, in a memory-backed volume"
+  }
+
+  # The refresher is the init container's AWS CLI image, user, secret and Pod Identity role, so it needs no new access
+  assert {
+    condition = alltrue([
+      for name, pod in output.pods : alltrue([
+        for init in pod.initContainers : alltrue([
+          for refresher in [for container in pod.containers : container if container.name == "refresh-credential"] : (
+            refresher.image == init.image &&
+            can(regex("^public\\.ecr\\.aws/aws-cli/aws-cli:[0-9.]+@sha256:[0-9a-f]{64}$", refresher.image)) &&
+            jsonencode(refresher.securityContext) == jsonencode(init.securityContext) &&
+            jsonencode(refresher.securityContext) == jsonencode({ readOnlyRootFilesystem = true, allowPrivilegeEscalation = false, capabilities = { drop = ["ALL"] } }) &&
+            jsonencode(refresher.resources) == jsonencode(init.resources) &&
+            jsonencode([for env in refresher.env : env if !contains(["TOKEN_FILE", "REFRESH_SECONDS"], env.name)]) == jsonencode(init.env)
+          )
+        ])
+      ])
+    ])
+    error_message = "The refresher should run the init container's image, pinned by digest, with its security context, resources, secret and environment"
+  }
+
+  # No -e, because a failed read must not stop the loop. The interval is a default, not an input.
+  assert {
+    condition = alltrue([
+      for name, pod in output.pods : alltrue([
+        for refresher in [for container in pod.containers : container if container.name == "refresh-credential"] : (
+          refresher.command == ["/bin/sh", "-c"] &&
+          refresher.args == [file("./modules/alloy/templates/refresh-credential.sh")] &&
+          [for env in refresher.env : env.value if env.name == "REFRESH_SECONDS"] == ["300"]
+        )
+      ])
+    ])
+    error_message = "The refresher should run its script as a loop that a failed read can't stop, reading the secret every 300 seconds"
+  }
+
+  # Alloy's configuration is unchanged: it reads its password from a file, and the refresher swaps that same file
+  assert {
+    condition = alltrue([
+      for name, pod in output.pods : alltrue([
+        for alloy in [for container in pod.containers : container if container.name == "alloy"] : alltrue([
+          for refresher in [for container in pod.containers : container if container.name == "refresh-credential"] : (
+            strcontains(output.values[name].alloy.configMap.content, "password_file = \"${one([for mount in alloy.volumeMounts : mount.mountPath if mount.name == "credentials"])}/token\"") &&
+            [for env in refresher.env : env.value if env.name == "TOKEN_FILE"] == ["${one([for mount in refresher.volumeMounts : mount.mountPath if mount.name == "credentials"])}/token"]
+          )
+        ])
+      ])
+    ])
+    error_message = "The refresher should swap the token file that Alloy reads its password from, at the same place in the credentials volume"
+  }
 }
 
 run "production_workloads" {
@@ -451,10 +537,12 @@ run "development_stack" {
 
   assert {
     condition = alltrue([
-      for name, release in helm_release.alloy :
-      [for env in yamldecode(release.values[0]).controller.initContainers[0].env : env.value if env.name == "SECRET_ID"] == ["arn:aws:secretsmanager:eu-west-2:345678901234:secret:grafana-cloud/ingest/container-platform-octo-nonlive"]
+      for name, release in helm_release.alloy : alltrue([
+        for container in concat(yamldecode(release.values[0]).controller.initContainers, yamldecode(release.values[0]).controller.extraContainers) :
+        [for env in container.env : env.value if env.name == "SECRET_ID"] == ["arn:aws:secretsmanager:eu-west-2:345678901234:secret:grafana-cloud/ingest/container-platform-octo-nonlive"]
+      ])
     ])
-    error_message = "Every collector should read the cluster's secret in the given Observability Platform account"
+    error_message = "Every collector should load, and keep refreshing, the cluster's secret in the given Observability Platform account"
   }
 
   # Test workloads, because the scrape interval follows the workloads and not the stack

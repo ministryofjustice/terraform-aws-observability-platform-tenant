@@ -46,6 +46,9 @@ locals {
 
   configs = { for name, values in local.values : name => values.alloy.configMap.content }
 
+  # The DaemonSet, StatefulSet or Deployment that each release installs
+  workloads = { for name, by_kind in local.documents : name => flatten([for kind in ["DaemonSet", "StatefulSet", "Deployment"] : lookup(by_kind, kind, [])])[0] }
+
   # The metric and device pairs the cAdvisor relabelling keeps, as regular expressions
   cadvisor = try(split("} // prometheus.relabel \"cadvisor\"", split("prometheus.relabel \"cadvisor\" {", local.configs["alloy-node"])[1])[0], "")
 }
@@ -67,6 +70,11 @@ output "services" {
   value = { for name, by_kind in local.documents : name => {
     for service in lookup(by_kind, "Service", []) : service.metadata.name => service
   } }
+}
+
+output "pods" {
+  description = "The pod spec of each release's workload: its containers, init containers and volumes"
+  value       = { for name, workload in local.workloads : name => workload.spec.template.spec }
 }
 
 output "scrape_intervals" {

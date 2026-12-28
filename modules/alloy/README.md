@@ -95,10 +95,34 @@ Alloy needs a secret named `grafana-cloud/ingest/<cluster_name>` in the account 
 - Its `prometheus_user_id` and `logs_user_id` tags are the stack's Grafana Cloud Mimir and Loki user IDs. Traces use the stack's ID, which comes from `stack`: `1907843` for development and `1907875` for production.
 - The secret's policy and its KMS key's policy trust one role, `<cluster_name>-grafana-alloy`, by name through `aws:PrincipalArn`, so the role this module creates must keep that name. The name is the same for both stacks.
 
-Alloy reads the token and the two user IDs once, when a pod starts, into memory. It does not print them.
+An init container reads the token and the two user IDs into a memory-backed volume when a pod starts, and Alloy reads them from there. A refresher container beside Alloy then reads the token again every five minutes, so Observability Platform can [renew it without restarting Alloy](#renewing-the-write-token). Neither container prints them.
 
 Before any data flows, Observability Platform must also confirm that only the people who should see the cluster's data can, in Loki, Mimir and Tempo. Record that, and pass the link to it as `access_verification`.
 The module only checks that it is a link to an issue or pull request in `ministryofjustice/observability-platform` or `ministryofjustice/modernisation-platform-environments` (optionally a comment on one). Reviewers must check that the evidence covers every signal you enable, and still applies.
+
+### Renewing the write token
+
+Observability Platform renews the token by putting a new value in the secret, as its current version (`AWSCURRENT`). The collectors use it without restarting:
+
+- Every collector pod runs a `refresh-credential` container beside Alloy. Every five minutes it reads the secret's current value and, if that changed, swaps it into the file that Alloy reads its password from. Alloy reads that file on every request for metrics and logs, and watches it for traces, so it sends with the new token within seconds, without a reload.
+- It makes the same two Secrets Manager calls as the init container, with the same role. The role's policy, the secret's policy and the KMS key's policy don't change, and neither does Alloy's configuration.
+- Only the refresher can write the file: Alloy mounts the memory-backed `credentials` volume read-only. The refresher swaps the file with a rename, and never truncates or deletes it, because Alloy would then send an empty password, or the traces exporter would stop following the file until Alloy restarts.
+- A read that fails, or doesn't return a single printable token, keeps the current token and is tried again five minutes later. The refresher logs when it swaps in a new token and when a read fails, with the AWS CLI's error. It never logs the token: `kubectl -n grafana-alloy logs <pod> -c refresh-credential`.
+- It requests 10m CPU and 64Mi memory, with a 256Mi limit, like the init container. `collector_resources` doesn't change them, and the five minutes isn't an input.
+
+**Keep the token that a renewal replaces valid for at least 15 minutes, and preferably for days.** A collector can be up to five minutes behind a renewal, and longer when a read fails. Grafana Cloud rejects a token that has expired or been revoked with HTTP 401, and Alloy drops that data without retrying it. Observability Platform issues 60-day tokens, renews them in their last 30 days and leaves the replaced token valid until it expires, which leaves days, unless a renewal is left until the last minutes.
+
+Only the token is refreshed. The user IDs, which come from the secret's tags, are read when a pod starts, so restart the collectors' pods after they change, for example with `kubectl rollout restart` on each collector.
+
+To see a token that is no longer accepted, watch these Alloy counters on each collector. Alloy also logs `401 Unauthorized`, or `Unauthenticated` for traces:
+
+| Signal | Counter |
+| --- | --- |
+| Metrics | `prometheus_remote_storage_samples_failed_total` |
+| Logs | `loki_write_dropped_entries_total{reason="ingester_error"}` |
+| Traces | `otelcol_exporter_send_failed_spans_total{error_type="Unauthenticated"}` |
+
+They count other failures too, and one token authenticates every signal, so when every collector's token is rejected they can't reach Grafana Cloud either. Also alert when the cluster's data stops, for example `absent_over_time(up{cluster="<cluster>"}[10m])`.
 
 ## What it creates
 
@@ -118,7 +142,7 @@ The module only checks that it is a link to an issue or pull request in `ministr
 | `alloy-events` | Deployment, 1 replica | Kubernetes events, once |
 | `alloy-receiver` | Deployment, 2 replicas, ClusterIP Service only | OTLP metrics, logs and traces pushed by in-cluster pods |
 
-Every collector pod has `app.kubernetes.io/name: alloy` and `app.kubernetes.io/instance: <collector>`. Only `alloy-cluster` scrapes application pods.
+Every collector pod has `app.kubernetes.io/name: alloy` and `app.kubernetes.io/instance: <collector>`, and runs two containers: `alloy`, and the `refresh-credential` container that [keeps the write token current](#renewing-the-write-token). Only `alloy-cluster` scrapes application pods.
 
 ### Signals
 
@@ -152,7 +176,7 @@ Metrics are scraped every 30 seconds when `workload_environment` is `production`
 | `wait_for` | Something to install Alloy after, such as the kube-state-metrics release's ID. Only used for ordering | `null` |
 | `tags` | Tags to apply to resources | `{}` |
 
-By default the collectors request 850m CPU and 1.9Gi memory in total on one node, plus 100m and 256Mi for each additional node. The defaults are sized for a small cluster, so check your own and set `collector_resources` if needed:
+By default the collectors request 910m CPU and 2.25Gi memory in total on one node, plus 110m and 320Mi for each additional node. That includes the `refresh-credential` containers, which request 10m and 64Mi in each pod and aren't affected by `collector_resources`. The defaults are sized for a small cluster, so check your own and set `collector_resources` if needed:
 
 ```hcl
 collector_resources = {
@@ -242,7 +266,7 @@ Each collector's NetworkPolicy admits Alloy's HTTP port only from `alloy-cluster
 Alloy applies the labels that Grafana access depends on, in a final stage, to every log line and metric:
 
 - `cluster` and `k8s_cluster_name`, from `cluster_name`.
-- `is_alloy`: `"true"` for Alloy's own telemetry and anything in the `grafana-alloy` namespace, including the init container, otherwise `"false"`. Don't move a collector to a workload namespace.
+- `is_alloy`: `"true"` for Alloy's own telemetry and anything in the `grafana-alloy` namespace, including the init and `refresh-credential` containers, otherwise `"false"`. Don't move a collector to a workload namespace.
 
 Before that, it removes any `cluster`, `k8s_cluster_name`, `is_alloy`, `business_unit`, `product`, `environment`, `is_production` and `owner` an application supplied, including `exported_*` copies, and `service_name` from metrics:
 
@@ -271,7 +295,7 @@ Neither log contents, pod labels, annotations, OTLP attributes nor application l
    ```
 
 4. In a separate reviewed change, call the module with the `access_verification` link. Changes are expected only in the cluster's account and namespaces.
-5. Check each collector's rollout: `kubectl -n grafana-alloy get daemonset,statefulset,deployment`. Monitor API load, collector memory, dropped entries, write errors and ingestion volume, which grows with nodes, containers and API resources. Grafana Cloud bills by active series, log volume and ingested trace volume. cAdvisor and the API server's histograms dominate the series.
+5. Check each collector's rollout: `kubectl -n grafana-alloy get daemonset,statefulset,deployment`. Every pod runs two containers, `alloy` and `refresh-credential`, and should be `2/2` ready. `kubectl -n grafana-alloy logs <pod> -c refresh-credential` shows nothing until the token is renewed, unless a read fails. Monitor API load, collector memory, dropped entries, write errors and ingestion volume, which grows with nodes, containers and API resources. Grafana Cloud bills by active series, log volume and ingested trace volume. cAdvisor and the API server's histograms dominate the series.
 6. As an Observability Platform user in Explore, check the signals you enabled, replacing `<cluster>`:
 
    ```logql
@@ -293,7 +317,7 @@ If access is ever unexpected, stop ingestion and restrict the affected source st
 ## Replacing the modernisation-platform-environments pilot
 
 The pilot creates the same names as this module: the `grafana-alloy` namespace, the role `<cluster_name>-grafana-alloy`, the Helm releases and the `grafana-alloy-app-metrics` `ClusterNetworkPolicy`. Both can't exist at once, and there are no `moved` blocks, so turn the pilot off first, and let it destroy its resources. Then call this module.
-With the same inputs it renders the same collectors' configuration and Helm values as the pilot did after [modernisation-platform-environments#21290](https://github.com/ministryofjustice/modernisation-platform-environments/pull/21290), which keeps cAdvisor's `overlay` filesystem metrics.
+With the same inputs it renders the same Alloy configuration as the pilot did after [modernisation-platform-environments#21290](https://github.com/ministryofjustice/modernisation-platform-environments/pull/21290), which keeps cAdvisor's `overlay` filesystem metrics, and the same Helm values apart from the `refresh-credential` container beside each collector. The pilot only reads its token when a pod starts.
 `signals.events` and `signals.traces` are new switches: the pilot's `pod_logs` is `signals.logs` and `signals.events`, and its `pod_metrics` is `signals.metrics`.
 
 ## Limitations
@@ -301,4 +325,5 @@ With the same inputs it renders the same collectors' configuration and Helm valu
 - Both of Observability Platform's stacks are in the Grafana Cloud cell `prod-gb-south-1`, and share the Mimir, Loki and OTLP gateway PrivateLink endpoints that this module records. They are the services that Modernisation Platform's centralised endpoints hub serves for both stacks (`grafana_ingest_cells` in `core-network-services/vpc-endpoints-grafana-ingest.tf`).
   A stack in another cell would need its own, so keep the two in step.
 - The role trusts only the named cluster's collectors, so call the module once per cluster.
+- The refresher needs Secrets Manager every five minutes. While it can't reach it, the collectors keep sending with the token they have, until it expires.
 - The `monitoring`, `grafana-alloy` and `app-baseline` names, and the `container-platform/*` namespace labels, are Cloud Platform's, and aren't inputs.

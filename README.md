@@ -282,7 +282,7 @@ module "alloy" {
 }
 ```
 
-Each signal (`metrics`, `logs`, `events` and `traces`) can be turned off with `signals`. Read the [Alloy module's documentation](modules/alloy/README.md) for what it needs from the cluster and from Observability Platform, how it is secured and how to roll it out.
+Each signal (`metrics`, `logs`, `events` and `traces`) can be turned off with `signals`. Alloy also keeps its write token current: when Observability Platform renews the token in the secret, the collectors use it within minutes, without restarting, as long as the token it replaces stays valid for at least 15 minutes. Read the [Alloy module's documentation](modules/alloy/README.md) for what it needs from the cluster and from Observability Platform, how it is secured and how to roll it out.
 
 ### Names that Observability Platform depends on
 
@@ -295,7 +295,7 @@ Observability Platform's policies and automation refer to these by name, so they
 | ECS cluster and service `grafana-pdc-agent` | The token rotator restarts the agent by these names |
 | Secret `grafana-cloud/pdc/<account ID>` in Observability Platform's account | The PDC agent's token, which Observability Platform creates |
 | IAM role `<cluster_name>-grafana-alloy`, from `modules/alloy` | The ingest secret's policy and its KMS key trust it by name |
-| Secret `grafana-cloud/ingest/<cluster_name>` in Observability Platform's account | Alloy's write token, which Observability Platform creates and this module only reads |
+| Secret `grafana-cloud/ingest/<cluster_name>` in Observability Platform's account | Alloy's write token, which Observability Platform creates and can renew, and this module only reads |
 
 ## Inputs
 
@@ -365,6 +365,12 @@ terraform test -filter=tests/root.tftest.hcl -filter=tests/account.tftest.hcl -f
 
 ```bash
 terraform test -filter=tests/alloy.tftest.hcl
+```
+
+`tests/refresh-credential.test.sh` runs the script that keeps Alloy's write token current against a stand-in for the AWS CLI, so it needs nothing but `sh`. `make test` runs it first:
+
+```bash
+sh tests/refresh-credential.test.sh
 ```
 
 ### Contributing

@@ -172,3 +172,10 @@ module "alloy" {
 ```
 
 The stack doesn't set how often metrics are scraped: `workload_environment` does, every 30 seconds for `production` and every 60 seconds for `test`.
+
+**Renewing the write token.** Alloy picks up a renewed write token without restarting. Every collector pod runs a `refresh-credential` container beside Alloy, which reads the ingest secret every five minutes and swaps a new value into the file that Alloy reads its password from. It uses the same role and Secrets Manager calls as the init container, so Observability Platform's secret and KMS key policies don't change, and it has no input. The pilot only reads its token when a pod starts, so for a cluster that replaces it:
+
+- Observability Platform must keep the token that a renewal replaces valid for at least 15 minutes, and preferably for days. Its 60-day tokens, renewed in their last 30 days and valid until they expire, do, unless a renewal is left until the last minutes. Grafana Cloud rejects an expired or revoked token, and Alloy drops that data without retrying it.
+- The Mimir and Loki user IDs are still only read when a pod starts, so restart the collectors after they change.
+- Each pod now runs two containers, and requests another 10m CPU and 64Mi memory.
+- Watch the counters that show a rejected token, and alert when a cluster's data stops. See [Renewing the write token](../modules/alloy/README.md#renewing-the-write-token).

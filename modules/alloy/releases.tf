@@ -75,17 +75,8 @@ resource "helm_release" "alloy" {
         )
       }
       # Resolve the partial ARN once. Only non-secret stack user IDs are read from tags.
-      initContainers = [{
-        name            = "load-credential"
-        image           = "public.ecr.aws/aws-cli/aws-cli:2.44.1@sha256:376715c9991e3370ee6580edaf4eaf488a4d9a04274b35bd9db76771f9e0d959"
-        securityContext = local.security_context
-        resources       = { requests = { cpu = "10m", memory = "64Mi" }, limits = { memory = "256Mi" } }
-        volumeMounts    = [{ name = "credentials", mountPath = "/tmp" }]
-        env = [
-          { name = "SECRET_ID", value = local.secret },
-          { name = "AWS_EC2_METADATA_DISABLED", value = "true" },
-          { name = "HOME", value = "/tmp" }
-        ]
+      initContainers = [merge(local.credential_container, {
+        name    = "load-credential"
         command = ["/bin/sh", "-ec"]
         args = [<<-SH
           umask 077
@@ -100,7 +91,19 @@ resource "helm_release" "alloy" {
           aws secretsmanager get-secret-value --secret-id "$arn" --query SecretString --output text > /tmp/token
         SH
         ]
-      }]
+      })]
+      # Then read the token again every credential_refresh_seconds, so that Observability Platform can renew it
+      # without restarting the collectors. Alloy picks up a new /run/grafana/token by itself, and only this container
+      # can write it. The user IDs are not refreshed. Without -e, because a failed read must not stop the loop.
+      extraContainers = [merge(local.credential_container, {
+        name    = "refresh-credential"
+        command = ["/bin/sh", "-c"]
+        args    = [file("${path.module}/templates/refresh-credential.sh")]
+        env = concat(local.credential_container.env, [
+          { name = "TOKEN_FILE", value = "/tmp/token" },
+          { name = "REFRESH_SECONDS", value = tostring(local.credential_refresh_seconds) }
+        ])
+      })]
     })
     alloy = {
       enableReporting = false

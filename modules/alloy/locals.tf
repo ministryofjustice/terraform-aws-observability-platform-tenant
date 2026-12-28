@@ -44,6 +44,24 @@ locals {
     capabilities             = { drop = ["ALL"] }
   }
 
+  # The init container that loads the ingest credential and the container that keeps it current run the same AWS CLI
+  # image, as the same user, with the same Pod Identity role, secret and credentials volume.
+  credential_container = {
+    image           = "public.ecr.aws/aws-cli/aws-cli:2.44.1@sha256:376715c9991e3370ee6580edaf4eaf488a4d9a04274b35bd9db76771f9e0d959"
+    securityContext = local.security_context
+    resources       = { requests = { cpu = "10m", memory = "64Mi" }, limits = { memory = "256Mi" } }
+    volumeMounts    = [{ name = "credentials", mountPath = "/tmp" }]
+    env = [
+      { name = "SECRET_ID", value = local.secret },
+      { name = "AWS_EC2_METADATA_DISABLED", value = "true" },
+      { name = "HOME", value = "/tmp" }
+    ]
+  }
+
+  # How often the credential is read again. Observability Platform has to keep the token that it replaces valid for
+  # longer than this, and than a missed read: see the README.
+  credential_refresh_seconds = 300
+
   # Grafana's Kubernetes Monitoring chart is rendered only for its generated
   # Alloy configuration: alloy-operator, its CRDs and Alloy resources are never
   # deployed. Each collector runs from the plain Alloy chart with its own

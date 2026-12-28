@@ -31,8 +31,9 @@ Supports Modernisation Platform and Cloud Platform (CP3) clusters, and removes A
   - `signals` switches `metrics`, `logs`, `events` and `traces` on and off separately.
   - `access_verification` is required: a link to the record that access to the cluster's data in Grafana was verified.
   - cAdvisor keeps `overlay` filesystem metrics, from modernisation-platform-environments#21290.
+  - A `refresh-credential` container beside Alloy in every collector pod reads the ingest secret every five minutes and swaps a renewed write token into the file that Alloy reads, so Observability Platform can renew the token without restarting the collectors. It runs the init container's image, security context and role, so no permissions change, and it adds no input. The token that a renewal replaces must stay valid for at least 15 minutes. The user IDs are still only read when a pod starts.
 - `moved` blocks, so upgrading from 3.x with AMG already turned off replaces none of the `grafana-cloud` role, its policy attachments and the PDC agent. They move `module.grafana_cloud[0]` to `module.account`, and each data source's policy attachment to its counted address.
-- Tests for the `moved` blocks (`tests/upgrade.tftest.hcl`), for the names that Observability Platform depends on (the `grafana-cloud`, `grafana-pdc-agent-execution`, `grafana-pdc-agent-restarter` and `<cluster>-grafana-alloy` roles, the `grafana-pdc-agent` ECS cluster and service, and the secrets' names), and for the Alloy module.
+- Tests for the `moved` blocks (`tests/upgrade.tftest.hcl`), for the names that Observability Platform depends on (the `grafana-cloud`, `grafana-pdc-agent-execution`, `grafana-pdc-agent-restarter` and `<cluster>-grafana-alloy` roles, the `grafana-pdc-agent` ECS cluster and service, and the secrets' names), and for the Alloy module, including the script that refreshes its write token (`tests/refresh-credential.test.sh`, which `make test` runs).
 
 ### Changed
 
