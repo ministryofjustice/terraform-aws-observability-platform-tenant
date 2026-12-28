@@ -3,9 +3,20 @@ variable "stack" {
   description = "Observability Platform Grafana Cloud stack trusted to assume the role and that the PDC agent connects to: 'development' or 'production'"
 }
 
+variable "data_sources" {
+  type = object({
+    cloudwatch = bool
+    xray       = bool
+    prometheus = bool
+    athena     = bool
+  })
+  description = "Data sources Grafana Cloud reads through the Grafana Cloud role. Defaults are set by the root module"
+}
+
 variable "observability_platform_account_id" {
   type        = string
-  description = "Account ID of the Observability Platform environment, which holds the PDC agent's token"
+  description = "Account ID of the Observability Platform environment, which holds the PDC agent's token and runs its token rotator. Only needed when the PDC agent is enabled"
+  default     = null
 }
 
 variable "additional_policies" {

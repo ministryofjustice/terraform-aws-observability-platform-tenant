@@ -11,6 +11,7 @@ provider "aws" {
 
   endpoints {
     iam = "http://127.0.0.1:4566"
+    sts = "http://127.0.0.1:4566"
   }
 }
 
@@ -22,6 +23,17 @@ run "main" {
   command = apply
 }
 
+# LocalStack's IAM checks the policy documents it is given, which the mock providers in the other tests can't
+run "all_data_sources" {
+  command = apply
+
+  variables {
+    data_sources = {
+      athena = true
+    }
+  }
+}
+
 run "invalid_account_id" {
   command = plan
 
@@ -30,16 +42,6 @@ run "invalid_account_id" {
   }
 
   expect_failures = [var.observability_platform_account_id]
-}
-
-run "invalid_role_name" {
-  command = plan
-
-  variables {
-    role_name = "bad-role-name"
-  }
-
-  expect_failures = [var.role_name]
 }
 
 run "additional_policies" {

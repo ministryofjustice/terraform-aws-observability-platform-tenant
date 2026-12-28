@@ -14,7 +14,7 @@ locals {
   # which Secrets Manager resolves
   pdc_agent_token_secret_arn = local.pdc_agent_enabled ? coalesce(
     var.pdc_agent.token_secret_arn,
-    "arn:aws:secretsmanager:${local.observability_platform_region}:${var.observability_platform_account_id}:secret:grafana-cloud/pdc/${data.aws_caller_identity.current[0].account_id}",
+    "arn:aws:secretsmanager:${local.observability_platform_region}:${local.observability_platform_account_id}:secret:grafana-cloud/pdc/${data.aws_caller_identity.current[0].account_id}",
   ) : null
 
   # Region and account of the token secret and its KMS key: arn:aws:secretsmanager:<region>:<account>:secret:<name>
@@ -41,7 +41,8 @@ data "aws_region" "current" {
 }
 
 data "aws_caller_identity" "current" {
-  count = local.pdc_agent_enabled ? 1 : 0
+  # The Athena policy is scoped to this account too
+  count = local.pdc_agent_enabled || var.data_sources.athena ? 1 : 0
 }
 
 # Modernisation Platform shares subnets named <business unit>-<environment>-general-private-<availability zone>
@@ -56,7 +57,7 @@ data "aws_subnets" "pdc_agent" {
   lifecycle {
     postcondition {
       condition     = length(self.ids) > 0
-      error_message = "No Modernisation Platform general private subnets were found. Set grafana_cloud.pdc_agent.subnet_ids to the private subnets the PDC agent should run in, or set grafana_cloud.pdc_agent.enabled to false."
+      error_message = "No Modernisation Platform general private subnets were found. Set pdc_agent.subnet_ids to the private subnets the PDC agent should run in, or set pdc_agent.enabled to false."
     }
   }
 }
@@ -84,7 +85,7 @@ data "aws_subnets" "pdc_agent_vpc" {
   lifecycle {
     postcondition {
       condition     = length(self.ids) == length(data.aws_subnets.pdc_agent[0].ids)
-      error_message = "Modernisation Platform general private subnets were found in more than one VPC. Set grafana_cloud.pdc_agent.subnet_ids to the private subnets the PDC agent should run in, or set grafana_cloud.pdc_agent.enabled to false."
+      error_message = "Modernisation Platform general private subnets were found in more than one VPC. Set pdc_agent.subnet_ids to the private subnets the PDC agent should run in, or set pdc_agent.enabled to false."
     }
   }
 }
@@ -153,16 +154,24 @@ resource "aws_iam_role" "pdc_agent_restarter" {
       Effect = "Allow"
       Action = "sts:AssumeRole"
       # Match the exact role ARN without requiring the rotator role to exist at tenant apply time.
-      Principal = { AWS = "arn:aws:iam::${var.observability_platform_account_id}:root" }
+      Principal = { AWS = "arn:aws:iam::${local.observability_platform_account_id}:root" }
       Condition = {
         ArnEquals = {
-          "aws:PrincipalArn" = "arn:aws:iam::${var.observability_platform_account_id}:role/grafana-pdc-token-rotator"
+          "aws:PrincipalArn" = "arn:aws:iam::${local.observability_platform_account_id}:role/grafana-pdc-token-rotator"
         }
       }
     }]
   })
 
   tags = var.tags
+
+  lifecycle {
+    # The default token secret and the rotator's trust both need this account
+    precondition {
+      condition     = can(regex("^[0-9]{12}$", local.observability_platform_account_id))
+      error_message = "observability_platform_account_id must be set to a 12-digit account ID when pdc_agent.enabled is true. It is the Observability Platform account that holds the agent's token and runs the rotator that restarts the agent."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "pdc_agent_restart" {
